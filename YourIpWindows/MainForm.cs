@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -6,19 +7,37 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace YourIpWindows
 {
     internal sealed class MainForm : Form
     {
-        private static readonly Color Page = Color.FromArgb(242, 245, 252);
-        private static readonly Color Ink = Color.FromArgb(21, 33, 58);
-        private static readonly Color Muted = Color.FromArgb(80, 95, 122);
-        private static readonly Color Blue = Color.FromArgb(33, 76, 201);
-        private static readonly Color Navy = Color.FromArgb(16, 30, 60);
         private static readonly Color Frost = Color.FromArgb(197, 214, 255);
-        private static readonly Color Line = Color.FromArgb(221, 229, 245);
         private static readonly Color Mint = Color.FromArgb(166, 245, 220);
+
+        private enum ThemeMode { System, Light, Dark }
+
+        private static readonly ThemeMode[] ThemeModes =
+            { ThemeMode.System, ThemeMode.Light, ThemeMode.Dark };
+        private static readonly string[] ThemeNames = { "跟随系统", "浅色", "深色" };
+
+        // Palette resolved from the current theme mode in ApplyPalette().
+        private ThemeMode themeMode;
+        private bool dark;
+        private Color page;
+        private Color ink;
+        private Color muted;
+        private Color blue;
+        private Color countryColor;
+        private Color surface;
+        private Color line;
+        private Color dividerColor;
+        private Color segmentBackground;
+        private Color addressStart;
+        private Color addressEnd;
+        private Color copyColor;
+        private Color disabledColor;
 
         private static readonly Font Regular = new Font("Microsoft YaHei UI", 10F);
         private static readonly Font Caption = new Font("Microsoft YaHei UI", 9F);
@@ -29,6 +48,8 @@ namespace YourIpWindows
         private static readonly Font AddressFont = new Font("Consolas", 22F, FontStyle.Bold);
         private static readonly Font LongAddressFont = new Font("Consolas", 17F, FontStyle.Bold);
         private static readonly Font AddressStateFont = new Font("Microsoft YaHei UI", 17F, FontStyle.Bold);
+        private static readonly Font ThemeFont = new Font("Microsoft YaHei UI", 10F);
+        private static readonly Font ThemeFontBold = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold);
 
         private readonly Func<CancellationToken, Task<IpResult>> lookup;
         private readonly Label countryValue;
@@ -39,6 +60,18 @@ namespace YourIpWindows
         private readonly Label statusValue;
         private readonly ActionButton refreshButton;
         private readonly ActionButton copyButton;
+        private readonly List<Label> fieldHeadings = new List<Label>();
+        private Panel viewport;
+        private BrandMark brandMark;
+        private Label brandName;
+        private Label locationTitle;
+        private Label addressTitle;
+        private Label note;
+        private Card locationCard;
+        private Card addressCard;
+        private Panel divider;
+        private SegmentPanel segmentPanel;
+        private ActionButton[] themeButtons;
         private CancellationTokenSource activeLookup;
         private IpResult current;
 
@@ -46,34 +79,244 @@ namespace YourIpWindows
         {
             if (lookup == null) throw new ArgumentNullException("lookup");
             this.lookup = lookup;
+            themeMode = LoadThemeMode();
+            ApplyPalette();
 
             Text = "Your ip";
             Font = Regular;
-            BackColor = Page;
+            BackColor = page;
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
-            MinimumSize = new Size(450, 380);
-            ClientSize = new Size(566, 544);
+            MinimumSize = new Size(450, 432);
+            ClientSize = new Size(566, 596);
             Icon = System.Drawing.Icon.ExtractAssociatedIcon(typeof(MainForm).Assembly.Location);
 
-            countryValue = MakeLabel("CountryValue", "待查询", Place, Blue);
-            regionValue = MakeLabel("RegionValue", "待查询", Place, Ink);
-            cityValue = MakeLabel("CityValue", "—", Detail, Ink);
-            networkValue = MakeLabel("NetworkValue", "—", Detail, Ink);
+            countryValue = MakeLabel("CountryValue", "待查询", Place, countryColor);
+            regionValue = MakeLabel("RegionValue", "待查询", Place, ink);
+            cityValue = MakeLabel("CityValue", "—", Detail, ink);
+            networkValue = MakeLabel("NetworkValue", "—", Detail, ink);
             addressValue = MakeLabel("AddressValue", "待查询", AddressStateFont, Color.White);
-            statusValue = MakeLabel("StatusValue", "", Caption, Muted);
+            statusValue = MakeLabel("StatusValue", "", Caption, muted);
             statusValue.AccessibleName = "查询状态";
 
-            refreshButton = new ActionButton("RefreshButton", "刷新", Blue, Color.White);
+            refreshButton = new ActionButton("RefreshButton", "刷新", blue, Color.White);
             refreshButton.AccessibleName = "刷新公网 IP 和归属地";
             refreshButton.Click += async delegate { await RefreshAsync(); };
-            copyButton = new ActionButton("CopyButton", "复制 IP", Color.FromArgb(48, 74, 120), Color.White);
+            copyButton = new ActionButton("CopyButton", "复制 IP", copyColor, Color.White);
             copyButton.AccessibleName = "复制公网 IP";
             copyButton.Enabled = false;
             copyButton.Click += delegate { CopyAddress(); };
 
             BuildScreen();
+            ApplyTheme();
+            SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        }
+
+        private static ThemeMode LoadThemeMode()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Your ip"))
+                {
+                    string value = key == null ? null : key.GetValue("ThemeMode") as string;
+                    ThemeMode mode;
+                    if (value != null && Enum.TryParse(value, out mode)) return mode;
+                }
+            }
+            catch (Exception error)
+            {
+                Debug.WriteLine("Theme load: " + error.GetType().Name);
+            }
+            return ThemeMode.System;
+        }
+
+        private void SaveThemeMode()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Your ip"))
+                {
+                    if (key != null) key.SetValue("ThemeMode", themeMode.ToString());
+                }
+            }
+            catch (Exception error)
+            {
+                Debug.WriteLine("Theme save: " + error.GetType().Name);
+            }
+        }
+
+        private static bool IsSystemDark()
+        {
+            try
+            {
+                object value = Registry.GetValue(
+                    @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                    "AppsUseLightTheme", 1);
+                return value != null && Convert.ToInt32(value) == 0;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private void ApplyPalette()
+        {
+            dark = themeMode == ThemeMode.Dark
+                || (themeMode == ThemeMode.System && IsSystemDark());
+            if (dark)
+            {
+                page = Color.FromArgb(11, 18, 32);
+                ink = Color.FromArgb(234, 240, 255);
+                muted = Color.FromArgb(169, 184, 214);
+                blue = Color.FromArgb(53, 99, 230);
+                countryColor = Color.FromArgb(143, 176, 255);
+                surface = Color.FromArgb(22, 33, 58);
+                line = Color.FromArgb(42, 59, 99);
+                dividerColor = Color.FromArgb(38, 54, 92);
+                segmentBackground = Color.FromArgb(20, 31, 56);
+                addressStart = Color.FromArgb(19, 41, 79);
+                addressEnd = Color.FromArgb(33, 64, 122);
+                copyColor = Color.FromArgb(42, 74, 134);
+                disabledColor = Color.FromArgb(70, 86, 120);
+            }
+            else
+            {
+                page = Color.FromArgb(242, 245, 252);
+                ink = Color.FromArgb(21, 33, 58);
+                muted = Color.FromArgb(80, 95, 122);
+                blue = Color.FromArgb(33, 76, 201);
+                countryColor = blue;
+                surface = Color.White;
+                line = Color.FromArgb(221, 229, 245);
+                dividerColor = Color.FromArgb(233, 238, 247);
+                segmentBackground = Color.FromArgb(230, 236, 249);
+                addressStart = Color.FromArgb(16, 30, 60);
+                addressEnd = Color.FromArgb(29, 52, 103);
+                copyColor = Color.FromArgb(48, 74, 120);
+                disabledColor = Color.FromArgb(91, 109, 149);
+            }
+        }
+
+        private void SetThemeMode(ThemeMode mode)
+        {
+            if (mode == themeMode) return;
+            themeMode = mode;
+            SaveThemeMode();
+            ApplyTheme();
+        }
+
+        private void ApplyTheme()
+        {
+            ApplyPalette();
+            BackColor = page;
+            if (viewport != null) viewport.BackColor = page;
+            if (brandMark != null) brandMark.TileColor = blue;
+            if (brandName != null) brandName.ForeColor = ink;
+            if (locationTitle != null) locationTitle.ForeColor = ink;
+            if (addressTitle != null) addressTitle.ForeColor = Frost;
+            if (note != null) note.ForeColor = muted;
+            countryValue.ForeColor = countryColor;
+            regionValue.ForeColor = ink;
+            cityValue.ForeColor = ink;
+            networkValue.ForeColor = ink;
+            statusValue.ForeColor = muted;
+            foreach (Label heading in fieldHeadings) heading.ForeColor = muted;
+            if (divider != null) divider.BackColor = dividerColor;
+            if (locationCard != null)
+            {
+                locationCard.Surface = surface;
+                locationCard.Border = line;
+            }
+            if (addressCard != null)
+            {
+                addressCard.GradientStart = addressStart;
+                addressCard.GradientEnd = addressEnd;
+            }
+            refreshButton.FillColor = blue;
+            refreshButton.DisabledColor = disabledColor;
+            copyButton.FillColor = copyColor;
+            copyButton.DisabledColor = disabledColor;
+            if (segmentPanel != null)
+            {
+                segmentPanel.BackColor = page;
+                segmentPanel.FillColor = segmentBackground;
+                segmentPanel.BorderColor = dark ? line : Color.Transparent;
+            }
+            if (themeButtons != null)
+            {
+                for (int i = 0; i < themeButtons.Length; i++)
+                {
+                    bool selected = ThemeModes[i] == themeMode;
+                    themeButtons[i].FillColor = selected ? blue : segmentBackground;
+                    themeButtons[i].DisabledColor = disabledColor;
+                    themeButtons[i].ForeColor = selected ? Color.White : muted;
+                    themeButtons[i].Font = selected ? ThemeFontBold : ThemeFont;
+                    themeButtons[i].AccessibleName =
+                        "外观：" + ThemeNames[i] + (selected ? "，已选中" : "");
+                }
+            }
+            ApplyTitleBar();
+            Invalidate(true);
+        }
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(
+            IntPtr hwnd, int attribute, ref int value, int size);
+
+        private void ApplyTitleBar()
+        {
+            if (!IsHandleCreated) return;
+            try
+            {
+                int useDark = dark ? 1 : 0;
+                // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (19 on older Windows 10).
+                if (DwmSetWindowAttribute(Handle, 20, ref useDark, 4) != 0)
+                    DwmSetWindowAttribute(Handle, 19, ref useDark, 4);
+                int caption = ColorTranslator.ToWin32(page);
+                DwmSetWindowAttribute(Handle, 35, ref caption, 4);
+                int captionText = ColorTranslator.ToWin32(ink);
+                DwmSetWindowAttribute(Handle, 36, ref captionText, 4);
+            }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyTitleBar();
+        }
+
+        private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+        {
+            if (themeMode != ThemeMode.System) return;
+            if (e.Category != UserPreferenceCategory.General
+                && e.Category != UserPreferenceCategory.Color) return;
+            RefreshThemeFromSystem();
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            base.WndProc(ref message);
+            // WM_SETTINGCHANGE: Windows broadcasts this when the app theme flips.
+            if (message.Msg == 0x001A && themeMode == ThemeMode.System)
+                RefreshThemeFromSystem();
+        }
+
+        private void RefreshThemeFromSystem()
+        {
+            if (IsDisposed || Disposing) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(RefreshThemeFromSystem)); }
+                catch (InvalidOperationException) { }
+                return;
+            }
+            bool wasDark = dark;
+            ApplyPalette();
+            if (dark != wasDark) ApplyTheme();
         }
 
         protected override async void OnShown(EventArgs e)
@@ -84,6 +327,7 @@ namespace YourIpWindows
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             base.OnFormClosing(e);
             if (!e.Cancel && activeLookup != null) activeLookup.Cancel();
         }
@@ -100,7 +344,7 @@ namespace YourIpWindows
 
         private void BuildScreen()
         {
-            var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Page };
+            viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = page };
             var stack = MakeGrid();
             stack.Dock = DockStyle.Top;
             stack.AutoSize = true;
@@ -110,11 +354,12 @@ namespace YourIpWindows
             stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 
             AddRow(stack, CreateHeader(), 56, 0);
+            AddRow(stack, CreateThemeSwitch(), 44, 8);
             AddRow(stack, CreateLocationCard(), 212, 12);
             AddRow(stack, CreateAddressCard(), 135, 12);
             AddRow(stack, statusValue, 24, 8);
-            var note = MakeLabel("LocationNote",
-                "归属地按公网 IP 推算，可能显示运营商网关或 VPN 出口的位置。", Caption, Muted);
+            note = MakeLabel("LocationNote",
+                "归属地按公网 IP 推算，可能显示运营商网关或 VPN 出口的位置。", Caption, muted);
             note.TextAlign = ContentAlignment.TopLeft;
             AddRow(stack, note, 31, 0);
 
@@ -131,17 +376,49 @@ namespace YourIpWindows
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 12));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 92));
-            var mark = new BrandMark { Dock = DockStyle.Fill, Margin = new Padding(0, 5, 0, 5) };
-            header.Controls.Add(mark, 0, 0);
-            header.Controls.Add(MakeLabel("BrandName", "Your ip", Brand, Ink), 2, 0);
+            brandMark = new BrandMark { Dock = DockStyle.Fill, Margin = new Padding(0, 5, 0, 5), TileColor = blue };
+            header.Controls.Add(brandMark, 0, 0);
+            brandName = MakeLabel("BrandName", "Your ip", Brand, ink);
+            header.Controls.Add(brandName, 2, 0);
             refreshButton.Margin = new Padding(0, 7, 0, 7);
             header.Controls.Add(refreshButton, 3, 0);
             return header;
         }
 
+        private Control CreateThemeSwitch()
+        {
+            segmentPanel = new SegmentPanel
+            {
+                Padding = new Padding(4),
+                BackColor = page,
+                FillColor = segmentBackground,
+                AccessibleName = "外观"
+            };
+            var layout = MakeGrid();
+            layout.Dock = DockStyle.Fill;
+            layout.ColumnCount = 3;
+            layout.RowCount = 1;
+            for (int i = 0; i < 3; i++)
+                layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3F));
+            themeButtons = new ActionButton[3];
+            for (int i = 0; i < 3; i++)
+            {
+                ThemeMode mode = ThemeModes[i];
+                var button = new ActionButton(
+                    "Theme" + mode, ThemeNames[i], segmentBackground, muted);
+                button.Font = ThemeFont;
+                button.Margin = new Padding(i == 0 ? 0 : 4, 0, 0, 0);
+                button.Click += delegate { SetThemeMode(mode); };
+                themeButtons[i] = button;
+                layout.Controls.Add(button, i, 0);
+            }
+            segmentPanel.Controls.Add(layout);
+            return segmentPanel;
+        }
+
         private Control CreateLocationCard()
         {
-            var card = new Card(false) { Padding = new Padding(19, 13, 19, 13) };
+            locationCard = new Card(false) { Padding = new Padding(19, 13, 19, 13), Surface = surface, Border = line };
             var fields = MakeGrid();
             fields.Dock = DockStyle.Fill;
             fields.ColumnCount = 3;
@@ -156,24 +433,24 @@ namespace YourIpWindows
             }
             fields.RowCount = fields.RowStyles.Count;
 
-            var title = MakeLabel("LocationHeading", "IP 归属地", Section, Ink);
-            fields.Controls.Add(title, 0, 0);
-            fields.SetColumnSpan(title, 3);
+            locationTitle = MakeLabel("LocationHeading", "IP 归属地", Section, ink);
+            fields.Controls.Add(locationTitle, 0, 0);
+            fields.SetColumnSpan(locationTitle, 3);
 
             AddField(fields, 0, 1, "国家或地区", countryValue);
             AddField(fields, 2, 1, "地区（省／州）", regionValue);
-            var divider = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Line };
+            divider = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = dividerColor };
             fields.Controls.Add(divider, 0, 3);
             fields.SetColumnSpan(divider, 3);
             AddField(fields, 0, 5, "城市", cityValue);
             AddField(fields, 2, 5, "网络运营商", networkValue);
-            card.Controls.Add(fields);
-            return card;
+            locationCard.Controls.Add(fields);
+            return locationCard;
         }
 
         private Control CreateAddressCard()
         {
-            var card = new Card(true) { Padding = new Padding(19, 13, 19, 13) };
+            addressCard = new Card(true) { Padding = new Padding(19, 13, 19, 13), GradientStart = addressStart, GradientEnd = addressEnd };
             var layout = MakeGrid();
             layout.Dock = DockStyle.Fill;
             layout.ColumnCount = 2;
@@ -182,20 +459,22 @@ namespace YourIpWindows
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            var title = MakeLabel("AddressHeading", "公网 IP", Section, Frost);
-            layout.Controls.Add(title, 0, 0);
+            addressTitle = MakeLabel("AddressHeading", "公网 IP", Section, Frost);
+            layout.Controls.Add(addressTitle, 0, 0);
             copyButton.Margin = new Padding(0, 0, 0, 3);
             layout.Controls.Add(copyButton, 1, 0);
             addressValue.AccessibleName = "公网 IP";
             layout.Controls.Add(addressValue, 0, 1);
             layout.SetColumnSpan(addressValue, 2);
-            card.Controls.Add(layout);
-            return card;
+            addressCard.Controls.Add(layout);
+            return addressCard;
         }
 
-        private static void AddField(TableLayoutPanel grid, int column, int row, string title, Label value)
+        private void AddField(TableLayoutPanel grid, int column, int row, string title, Label value)
         {
-            grid.Controls.Add(MakeLabel(value.Name + "Heading", title, Caption, Muted), column, row);
+            Label heading = MakeLabel(value.Name + "Heading", title, Caption, muted);
+            fieldHeadings.Add(heading);
+            grid.Controls.Add(heading, column, row);
             value.AccessibleName = title;
             value.TextAlign = ContentAlignment.TopLeft;
             grid.Controls.Add(value, column, row + 1);
@@ -324,11 +603,15 @@ namespace YourIpWindows
 
         private sealed class Card : Panel
         {
-            private readonly bool dark;
+            private readonly bool address;
+            internal Color Surface = Color.White;
+            internal Color Border = Color.FromArgb(221, 229, 245);
+            internal Color GradientStart = Color.FromArgb(16, 30, 60);
+            internal Color GradientEnd = Color.FromArgb(29, 52, 103);
 
-            internal Card(bool dark)
+            internal Card(bool address)
             {
-                this.dark = dark;
+                this.address = address;
                 SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             }
 
@@ -340,17 +623,18 @@ namespace YourIpWindows
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 using (var path = RoundRect(bounds, Math.Max(12, DeviceDpi / 6)))
                 {
-                    if (!dark)
+                    if (!address)
                     {
-                        using (var border = new Pen(Line))
+                        using (var border = new Pen(Border))
+                        using (var fill = new SolidBrush(Surface))
                         {
-                            e.Graphics.FillPath(Brushes.White, path);
+                            e.Graphics.FillPath(fill, path);
                             e.Graphics.DrawPath(border, path);
                         }
                         return;
                     }
 
-                    using (var fill = new LinearGradientBrush(bounds, Navy, Color.FromArgb(29, 52, 103), 0F))
+                    using (var fill = new LinearGradientBrush(bounds, GradientStart, GradientEnd, 0F))
                     using (var ring = new Pen(Color.FromArgb(44, 114, 160, 247)))
                     {
                         e.Graphics.FillPath(fill, path);
@@ -372,11 +656,18 @@ namespace YourIpWindows
 
         private sealed class ActionButton : Button
         {
-            private readonly Color color;
+            private Color fillColor;
+            internal Color DisabledColor = Color.FromArgb(91, 109, 149);
+
+            internal Color FillColor
+            {
+                get { return fillColor; }
+                set { fillColor = value; Invalidate(); }
+            }
 
             internal ActionButton(string name, string title, Color color, Color textColor)
             {
-                this.color = color;
+                fillColor = color;
                 Name = name;
                 Text = title;
                 Font = Regular;
@@ -393,7 +684,7 @@ namespace YourIpWindows
             {
                 if (Width < 4 || Height < 4) return;
                 bool hover = Enabled && ClientRectangle.Contains(PointToClient(Cursor.Position));
-                Color fill = Enabled ? (hover ? ControlPaint.Light(color, 0.12F) : color) : Color.FromArgb(91, 109, 149);
+                Color fill = Enabled ? (hover ? ControlPaint.Light(fillColor, 0.12F) : fillColor) : DisabledColor;
                 var bounds = new Rectangle(1, 1, Width - 2, Height - 2);
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 using (var path = RoundRect(bounds, Math.Max(8, DeviceDpi / 10)))
@@ -406,13 +697,44 @@ namespace YourIpWindows
                 if (Focused && ShowFocusCues)
                 {
                     bounds.Inflate(-4, -4);
-                    ControlPaint.DrawFocusRectangle(e.Graphics, bounds, Color.White, fill);
+                    ControlPaint.DrawFocusRectangle(e.Graphics, bounds, ForeColor, fill);
+                }
+            }
+        }
+
+        private sealed class SegmentPanel : Panel
+        {
+            internal Color FillColor = Color.FromArgb(230, 236, 249);
+            internal Color BorderColor = Color.Transparent;
+
+            internal SegmentPanel()
+            {
+                SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            }
+
+            protected override void OnPaintBackground(PaintEventArgs e)
+            {
+                base.OnPaintBackground(e);
+                if (Width < 4 || Height < 4) return;
+                var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var path = RoundRect(bounds, Math.Max(10, DeviceDpi / 7)))
+                using (var fill = new SolidBrush(FillColor))
+                {
+                    e.Graphics.FillPath(fill, path);
+                    if (BorderColor != Color.Transparent)
+                    {
+                        using (var border = new Pen(BorderColor))
+                            e.Graphics.DrawPath(border, path);
+                    }
                 }
             }
         }
 
         private sealed class BrandMark : Control
         {
+            internal Color TileColor = Color.FromArgb(33, 76, 201);
+
             internal BrandMark()
             {
                 SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -428,7 +750,7 @@ namespace YourIpWindows
                 float scale = side / 46F;
                 e.Graphics.ScaleTransform(scale, scale);
                 using (var outline = RoundRect(new Rectangle(0, 0, 45, 45), 12))
-                using (var tile = new SolidBrush(Blue))
+                using (var tile = new SolidBrush(TileColor))
                 using (var signal = new SolidBrush(Mint))
                 using (var pen = new Pen(Color.White, 1.65F))
                 {

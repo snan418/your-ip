@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- First frame when the system is dark; MainActivity then applies the
+         saved mode (system / light / dark) explicitly. -->
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B1220</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:colorAccent">#8FB0FF</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">#0B1220</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>
