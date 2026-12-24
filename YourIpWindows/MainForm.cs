@@ -66,7 +66,11 @@ namespace YourIpWindows
         private Label brandName;
         private Label locationTitle;
         private Label addressTitle;
-        private Label note;
+        private Label signature;
+        private ActionButton settingsButton;
+        private Panel settingsPanel;
+        private TableLayoutPanel stack;
+        private bool settingsOpen;
         private Card locationCard;
         private Card addressCard;
         private Panel divider;
@@ -100,7 +104,9 @@ namespace YourIpWindows
             statusValue = MakeLabel("StatusValue", "", Caption, muted);
             statusValue.AccessibleName = "查询状态";
 
-            refreshButton = new ActionButton("RefreshButton", "刷新", blue, Color.White);
+            refreshButton = new ActionButton("RefreshButton", "⟳", Color.Transparent, ink);
+            refreshButton.Font = new Font("Segoe UI Symbol", 15F);
+            refreshButton.Ghost = true;
             refreshButton.AccessibleName = "刷新公网 IP 和归属地";
             refreshButton.Click += async delegate { await RefreshAsync(); };
             copyButton = new ActionButton("CopyButton", "复制 IP", copyColor, Color.White);
@@ -216,7 +222,8 @@ namespace YourIpWindows
             if (brandName != null) brandName.ForeColor = ink;
             if (locationTitle != null) locationTitle.ForeColor = ink;
             if (addressTitle != null) addressTitle.ForeColor = Frost;
-            if (note != null) note.ForeColor = muted;
+            if (signature != null) signature.ForeColor = muted;
+            if (settingsButton != null) settingsButton.ForeColor = ink;
             countryValue.ForeColor = countryColor;
             regionValue.ForeColor = ink;
             cityValue.ForeColor = ink;
@@ -234,8 +241,8 @@ namespace YourIpWindows
                 addressCard.GradientStart = addressStart;
                 addressCard.GradientEnd = addressEnd;
             }
-            refreshButton.FillColor = blue;
-            refreshButton.DisabledColor = disabledColor;
+            refreshButton.ForeColor = ink;
+            refreshButton.DisabledColor = Color.Transparent;
             copyButton.FillColor = copyColor;
             copyButton.DisabledColor = disabledColor;
             if (segmentPanel != null)
@@ -345,7 +352,7 @@ namespace YourIpWindows
         private void BuildScreen()
         {
             viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = page };
-            var stack = MakeGrid();
+            stack = MakeGrid();
             stack.Dock = DockStyle.Top;
             stack.AutoSize = true;
             stack.AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -354,14 +361,25 @@ namespace YourIpWindows
             stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 
             AddRow(stack, CreateHeader(), 56, 0);
-            AddRow(stack, CreateThemeSwitch(), 44, 8);
+            settingsPanel = new Panel { Dock = DockStyle.Fill, Visible = false };
+            var settingsLayout = MakeGrid();
+            settingsLayout.Dock = DockStyle.Fill;
+            settingsLayout.ColumnCount = 1;
+            settingsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            settingsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+            settingsLayout.RowCount = 2;
+            var themeSwitch = CreateThemeSwitch();
+            themeSwitch.Dock = DockStyle.Fill;
+            settingsLayout.Controls.Add(themeSwitch, 0, 0);
+            signature = MakeLabel("Signature",
+                "版本 1.2.0\nDesigned by 楠木 and 木木", Caption, muted);
+            signature.TextAlign = ContentAlignment.MiddleCenter;
+            settingsLayout.Controls.Add(signature, 0, 1);
+            settingsPanel.Controls.Add(settingsLayout);
+            AddRow(stack, settingsPanel, 0, 0);
             AddRow(stack, CreateLocationCard(), 212, 12);
             AddRow(stack, CreateAddressCard(), 135, 12);
             AddRow(stack, statusValue, 24, 8);
-            note = MakeLabel("LocationNote",
-                "归属地按公网 IP 推算，可能显示运营商网关或 VPN 出口的位置。", Caption, muted);
-            note.TextAlign = ContentAlignment.TopLeft;
-            AddRow(stack, note, 31, 0);
 
             viewport.Controls.Add(stack);
             Controls.Add(viewport);
@@ -375,14 +393,26 @@ namespace YourIpWindows
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 46));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 12));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 92));
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48));
             brandMark = new BrandMark { Dock = DockStyle.Fill, Margin = new Padding(0, 5, 0, 5), TileColor = blue };
             header.Controls.Add(brandMark, 0, 0);
             brandName = MakeLabel("BrandName", "Your ip", Brand, ink);
             header.Controls.Add(brandName, 2, 0);
-            refreshButton.Margin = new Padding(0, 7, 0, 7);
-            header.Controls.Add(refreshButton, 3, 0);
+            settingsButton = new ActionButton("SettingsButton", "⚙", Color.Transparent, ink);
+            settingsButton.Font = new Font("Segoe UI Symbol", 15F);
+            settingsButton.Ghost = true;
+            settingsButton.AccessibleName = "设置";
+            settingsButton.Margin = new Padding(0, 4, 0, 4);
+            settingsButton.Click += delegate { ToggleSettings(); };
+            header.Controls.Add(settingsButton, 3, 0);
             return header;
+        }
+
+        private void ToggleSettings()
+        {
+            settingsOpen = !settingsOpen;
+            settingsPanel.Visible = settingsOpen;
+            stack.RowStyles[1].Height = settingsOpen ? 78 : 0;
         }
 
         private Control CreateThemeSwitch()
@@ -435,7 +465,9 @@ namespace YourIpWindows
 
             locationTitle = MakeLabel("LocationHeading", "IP 归属地", Section, ink);
             fields.Controls.Add(locationTitle, 0, 0);
-            fields.SetColumnSpan(locationTitle, 3);
+            fields.SetColumnSpan(locationTitle, 2);
+            refreshButton.Margin = new Padding(0, 0, 0, 0);
+            fields.Controls.Add(refreshButton, 2, 0);
 
             AddField(fields, 0, 1, "国家或地区", countryValue);
             AddField(fields, 2, 1, "地区（省／州）", regionValue);
@@ -513,7 +545,6 @@ namespace YourIpWindows
                 activeLookup = request;
                 current = null;
                 refreshButton.Enabled = false;
-                refreshButton.Text = "刷新中";
                 copyButton.Enabled = false;
                 ShowPlaces(null, "查询中");
                 addressValue.Font = AddressStateFont;
@@ -535,7 +566,6 @@ namespace YourIpWindows
                 }
 
                 if (request.IsCancellationRequested || IsDisposed || Disposing) return;
-                refreshButton.Text = "刷新";
                 refreshButton.Enabled = true;
                 ShowResult(result);
             }
@@ -656,6 +686,7 @@ namespace YourIpWindows
 
         private sealed class ActionButton : Button
         {
+            internal bool Ghost;
             private Color fillColor;
             internal Color DisabledColor = Color.FromArgb(91, 109, 149);
 
@@ -684,13 +715,18 @@ namespace YourIpWindows
             {
                 if (Width < 4 || Height < 4) return;
                 bool hover = Enabled && ClientRectangle.Contains(PointToClient(Cursor.Position));
-                Color fill = Enabled ? (hover ? ControlPaint.Light(fillColor, 0.12F) : fillColor) : DisabledColor;
+                Color fill = Ghost
+                    ? (hover ? Color.FromArgb(18, ForeColor) : Color.Transparent)
+                    : Enabled ? (hover ? ControlPaint.Light(fillColor, 0.12F) : fillColor) : DisabledColor;
                 var bounds = new Rectangle(1, 1, Width - 2, Height - 2);
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var path = RoundRect(bounds, Math.Max(8, DeviceDpi / 10)))
-                using (var brush = new SolidBrush(fill))
+                if (fill != Color.Transparent)
                 {
-                    e.Graphics.FillPath(brush, path);
+                    using (var path = RoundRect(bounds, Math.Max(8, DeviceDpi / 10)))
+                    using (var brush = new SolidBrush(fill))
+                    {
+                        e.Graphics.FillPath(brush, path);
+                    }
                 }
                 TextRenderer.DrawText(e.Graphics, Text, Font, bounds, ForeColor,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);

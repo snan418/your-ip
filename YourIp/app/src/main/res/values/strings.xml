@@ -29,4 +29,22 @@
     <string name="theme_dark">深色</string>
     <string name="theme_option">外观：%1$s</string>
     <string name="theme_option_selected">外观：%1$s，已选中</string>
+    <string name="google_services">谷歌基础服务管理</string>
+    <string name="my_apps">我的应用</string>
+    <string name="add_apps">添加应用</string>
+    <string name="imported_empty">还没有导入应用。点「添加应用」，把手机上的应用加进来，之后在主页点图标就能打开。</string>
+    <string name="open_app">打开%1$s</string>
+    <string name="remove_app">移除%1$s</string>
+    <string name="removed_app">已移除%1$s</string>
+    <string name="app_unavailable">这个应用打不开，可能已被卸载或停用。</string>
+    <string name="picker_title">选择要导入的应用</string>
+    <string name="search_apps">搜索应用</string>
+    <string name="loading_apps">正在读取应用列表…</string>
+    <string name="imported_count">已导入 %1$d 个应用</string>
+    <string name="done">完成</string>
+    <string name="settings">设置</string>
+    <string name="back">返回</string>
+    <string name="imported_empty_home">还没有应用。点右上角设置，在里面添加应用，之后在这里像桌面图标一样点开。</string>
+    <string name="version">版本 %1$s</string>
+    <string name="designed_by">Designed by 楠木 and 木木</string>
 </resources>

@@ -1,6 +1,15 @@
 package com.yourip.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.SharedPreferences;
@@ -12,29 +21,50 @@ import android.graphics.Insets;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.Layout;
+import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.text.format.DateFormat;
 import android.util.Log;
 import android.view.DisplayCutout;
 import android.view.Gravity;
+import android.view.ViewGroup;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.IOException;
+import java.text.Collator;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -45,6 +75,9 @@ public final class MainActivity extends Activity {
 
     private static final String PREFS = "appearance";
     private static final String PREF_THEME_MODE = "theme_mode";
+    private static final String SHORTCUT_PREFS = "shortcuts";
+    private static final String PREF_IMPORTED = "imported_packages";
+    private static final String GOOGLE_SERVICES_PACKAGE = "com.google.android.gms";
     private static final int CARD_LABEL = 0xFFC5D6FF;
 
     private enum ThemeMode { SYSTEM, LIGHT, DARK }
@@ -82,11 +115,19 @@ public final class MainActivity extends Activity {
     private TextView status;
     private Button copy;
     private Button refreshButton;
+    private ImageButton homeRefreshButton;
+    private LinearLayout importedList;
+    private LinearLayout importedGrid;
+    private Switch googleSwitch;
+    private boolean updatingGoogleSwitch;
+    private boolean settingsOpen;
+    private final List<String> importedPackages = new ArrayList<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         themeMode = loadThemeMode();
+        loadImportedPackages();
         applyPalette(isSystemDark(getResources().getConfiguration()));
         setTheme(dark ? R.style.AppTheme_Dark : R.style.AppTheme_Light);
         getWindow().setBackgroundDrawable(new ColorDrawable(background));
@@ -182,23 +223,21 @@ public final class MainActivity extends Activity {
             showAddress(R.string.loading);
             showDetails(null);
             showStatus(null);
-            refreshButton.setText(R.string.refreshing);
-            refreshButton.setContentDescription(getString(R.string.loading));
-            refreshButton.setEnabled(false);
-            refreshButton.setAlpha(0.72f);
+            setRefreshButtonState(true);
             return;
         }
-        refreshButton.setText(R.string.refresh);
-        refreshButton.setContentDescription(getString(R.string.refresh_lookup));
-        refreshButton.setEnabled(true);
-        refreshButton.setAlpha(1);
+        setRefreshButtonState(false);
         if (current != null) {
             showDetails(current);
-            address.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            address.setTextSize(current.ip.length() > 23 ? 21 : 31);
-            address.setText(current.ip);
-            copy.setEnabled(true);
-            copy.setAlpha(1);
+            if (address != null) {
+                address.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                address.setTextSize(current.ip.length() > 23 ? 21 : 31);
+                address.setText(current.ip);
+            }
+            if (copy != null) {
+                copy.setEnabled(true);
+                copy.setAlpha(1);
+            }
             showStatus(statusMessage);
         } else if (lookupFinished) {
             showDetails(null);
@@ -214,7 +253,33 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        refreshGoogleSwitch();
+        refreshImportedApps();
         refresh();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (settingsOpen) {
+            settingsOpen = false;
+            rebuildScreen();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    private void setRefreshButtonState(boolean refreshing) {
+        if (refreshButton != null) {
+            refreshButton.setText(refreshing ? R.string.refreshing : R.string.refresh);
+            refreshButton.setContentDescription(
+                    getString(refreshing ? R.string.loading : R.string.refresh_lookup));
+            refreshButton.setEnabled(!refreshing);
+            refreshButton.setAlpha(refreshing ? 0.72f : 1);
+        }
+        if (homeRefreshButton != null) {
+            homeRefreshButton.setEnabled(!refreshing);
+            homeRefreshButton.setAlpha(refreshing ? 0.4f : 1);
+        }
     }
 
     @Override
@@ -224,6 +289,19 @@ public final class MainActivity extends Activity {
     }
 
     private View createScreen() {
+        address = null;
+        copy = null;
+        refreshButton = null;
+        homeRefreshButton = null;
+        status = null;
+        country = null;
+        region = null;
+        city = null;
+        network = null;
+        importedList = null;
+        importedGrid = null;
+        googleSwitch = null;
+
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(background);
 
@@ -238,53 +316,133 @@ public final class MainActivity extends Activity {
         root.addView(page, new FrameLayout.LayoutParams(MATCH, MATCH, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
 
         LinearLayout brand = horizontal();
-        brand.setPadding(dp(22), dp(16), dp(22), dp(8));
-        ImageView logo = icon(R.drawable.ic_launcher);
-        brand.addView(logo, new LinearLayout.LayoutParams(dp(43), dp(43)));
-        TextView title = text(25, ink, BOLD);
-        title.setText(R.string.app_name);
-        LinearLayout.LayoutParams titleLayout = new LinearLayout.LayoutParams(0, WRAP, 1);
-        titleLayout.setMarginStart(dp(12));
-        brand.addView(title, titleLayout);
-        refreshButton = button(R.string.refresh, 0, blue, 0x33FFFFFF, 14);
-        refreshButton.setMinimumWidth(dp(76));
-        refreshButton.setContentDescription(getString(R.string.refresh_lookup));
-        LinearLayout.LayoutParams refreshLayout = new LinearLayout.LayoutParams(WRAP, WRAP);
-        refreshLayout.setMarginStart(dp(8));
-        brand.addView(refreshButton, refreshLayout);
+        brand.setPadding(dp(22), dp(16), dp(22), dp(10));
+        if (settingsOpen) {
+            Button back = iconButton("‹", 30);
+            back.setContentDescription(getString(R.string.back));
+            back.setOnClickListener(view -> {
+                settingsOpen = false;
+                rebuildScreen();
+            });
+            brand.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            TextView title = text(25, ink, BOLD);
+            title.setText(R.string.settings);
+            LinearLayout.LayoutParams titleLayout =
+                    new LinearLayout.LayoutParams(0, WRAP, 1);
+            titleLayout.setMarginStart(dp(4));
+            brand.addView(title, titleLayout);
+        } else {
+            ImageView logo = icon(R.drawable.ic_launcher);
+            brand.addView(logo, new LinearLayout.LayoutParams(dp(43), dp(43)));
+            TextView title = text(25, ink, BOLD);
+            title.setText(R.string.app_name);
+            LinearLayout.LayoutParams titleLayout =
+                    new LinearLayout.LayoutParams(0, WRAP, 1);
+            titleLayout.setMarginStart(dp(12));
+            brand.addView(title, titleLayout);
+            ImageButton settings = imageIconButton(R.drawable.ic_settings);
+            settings.setContentDescription(getString(R.string.settings));
+            settings.setOnClickListener(view -> {
+                settingsOpen = true;
+                rebuildScreen();
+            });
+            brand.addView(settings, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        }
         page.addView(brand, new LinearLayout.LayoutParams(MATCH, WRAP));
-        page.addView(themeSwitch(), new LinearLayout.LayoutParams(MATCH, WRAP));
 
         ScrollView scroll = new ScrollView(this);
         page.addView(scroll, new LinearLayout.LayoutParams(MATCH, 0, 1));
-        refreshButton.setOnClickListener(view -> {
-            scroll.scrollTo(0, 0);
-            refresh();
-        });
 
         LinearLayout content = vertical();
         content.setPadding(dp(22), dp(4), dp(22), dp(22));
         scroll.addView(content, new FrameLayout.LayoutParams(MATCH, WRAP));
 
-        addSection(content, locationCard(), 0);
-        addSection(content, addressCard(), 14);
+        if (settingsOpen) {
+            addSection(content, appearanceCard(), 0);
+            addSection(content, addressCard(), 14);
 
-        status = text(12, muted, Typeface.DEFAULT);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        status.setGravity(Gravity.CENTER);
-        status.setVisibility(View.GONE);
-        addSection(content, status, 9);
+            status = text(12, muted, Typeface.DEFAULT);
+            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            status.setGravity(Gravity.CENTER);
+            status.setVisibility(View.GONE);
+            addSection(content, status, 9);
 
-        TextView note = text(12, muted, Typeface.DEFAULT);
-        note.setGravity(Gravity.CENTER);
-        note.setText(R.string.location_note);
-        addSection(content, note, 12);
+            addSection(content, importedAppsCard(), 14);
+
+            TextView version = text(12, muted, Typeface.DEFAULT);
+            version.setGravity(Gravity.CENTER);
+            version.setText(getString(R.string.version, versionName()));
+            addSection(content, version, 16);
+
+            TextView signature = text(12, muted, Typeface.DEFAULT);
+            signature.setGravity(Gravity.CENTER);
+            signature.setText(R.string.designed_by);
+            addSection(content, signature, 4);
+        } else {
+            addSection(content, locationCard(), 0);
+            addSection(content, quickOpenCard(), 14);
+            addSection(content, myAppsGridCard(), 14);
+        }
         return root;
+    }
+
+    private Button iconButton(String glyph, float size) {
+        Button button = new Button(this);
+        button.setText(glyph);
+        button.setTextSize(size);
+        button.setTextColor(ink);
+        button.setAllCaps(false);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        button.setPadding(0, 0, 0, 0);
+        button.setStateListAnimator(null);
+        GradientDrawable mask = new GradientDrawable();
+        mask.setShape(GradientDrawable.OVAL);
+        mask.setColor(Color.WHITE);
+        button.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(dark ? 0x33FFFFFF : 0x1A000000),
+                null, mask));
+        return button;
+    }
+
+    private ImageButton imageIconButton(int drawableRes) {
+        ImageButton button = new ImageButton(this);
+        button.setImageResource(drawableRes);
+        button.setColorFilter(ink);
+        button.setScaleType(ImageView.ScaleType.CENTER);
+        button.setPadding(0, 0, 0, 0);
+        button.setStateListAnimator(null);
+        GradientDrawable mask = new GradientDrawable();
+        mask.setShape(GradientDrawable.OVAL);
+        mask.setColor(Color.WHITE);
+        button.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(dark ? 0x33FFFFFF : 0x1A000000),
+                null, mask));
+        return button;
+    }
+
+    private String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException missing) {
+            return "";
+        }
+    }
+
+    private View appearanceCard() {
+        LinearLayout card = surfaceCard();
+        TextView label = text(18, ink, BOLD);
+        label.setText(R.string.appearance);
+        addSection(card, label, 0);
+        addSection(card, themeSwitch(), 12);
+        return card;
     }
 
     private View themeSwitch() {
         LinearLayout wrapper = vertical();
-        wrapper.setPadding(dp(22), dp(2), dp(22), dp(10));
+        wrapper.setPadding(0, 0, 0, 0);
 
         LinearLayout segment = horizontal();
         segment.setPadding(dp(4), dp(4), dp(4), dp(4));
@@ -330,6 +488,485 @@ public final class MainActivity extends Activity {
         segment.addView(option, layout);
     }
 
+    private View quickOpenCard() {
+        LinearLayout card = surfaceCard();
+        LinearLayout row = horizontal();
+        TextView name = text(16, ink, MEDIUM);
+        name.setText(R.string.google_services);
+        row.addView(name, new LinearLayout.LayoutParams(0, WRAP, 1));
+
+        googleSwitch = new Switch(this);
+        googleSwitch.setContentDescription(getString(R.string.google_services));
+        googleSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (updatingGoogleSwitch) {
+                return;
+            }
+            openGoogleServices();
+            refreshGoogleSwitch();
+        });
+        row.addView(googleSwitch, new LinearLayout.LayoutParams(WRAP, WRAP));
+        addSection(card, row, 0);
+        refreshGoogleSwitch();
+        return card;
+    }
+
+    private void refreshGoogleSwitch() {
+        if (googleSwitch == null) {
+            return;
+        }
+        boolean installed = true;
+        boolean enabled = false;
+        try {
+            ApplicationInfo info = getPackageManager()
+                    .getApplicationInfo(GOOGLE_SERVICES_PACKAGE, 0);
+            enabled = info.enabled;
+        } catch (PackageManager.NameNotFoundException missing) {
+            installed = false;
+        }
+        updatingGoogleSwitch = true;
+        googleSwitch.setChecked(installed && enabled);
+        googleSwitch.setEnabled(installed);
+        updatingGoogleSwitch = false;
+    }
+
+    private View myAppsGridCard() {
+        LinearLayout card = surfaceCard();
+        TextView label = text(18, ink, BOLD);
+        label.setText(R.string.my_apps);
+        addSection(card, label, 0);
+        importedGrid = vertical();
+        addSection(card, importedGrid, 8);
+        populateImportedGrid();
+        return card;
+    }
+
+    private void populateImportedGrid() {
+        if (importedGrid == null) {
+            return;
+        }
+        importedGrid.removeAllViews();
+        if (importedPackages.isEmpty()) {
+            TextView empty = text(13, muted, Typeface.DEFAULT);
+            empty.setText(R.string.imported_empty_home);
+            empty.setPadding(0, dp(6), 0, dp(2));
+            importedGrid.addView(empty, new LinearLayout.LayoutParams(MATCH, WRAP));
+            return;
+        }
+        PackageManager pm = getPackageManager();
+        List<String> packages = new ArrayList<>(importedPackages);
+        for (int start = 0; start < packages.size(); start += 4) {
+            LinearLayout row = horizontal();
+            row.setGravity(Gravity.TOP);
+            for (int i = 0; i < 4; i++) {
+                if (start + i < packages.size()) {
+                    row.addView(desktopCell(pm, packages.get(start + i)),
+                            new LinearLayout.LayoutParams(0, WRAP, 1));
+                } else {
+                    row.addView(new View(this),
+                            new LinearLayout.LayoutParams(0, WRAP, 1));
+                }
+            }
+            importedGrid.addView(row, new LinearLayout.LayoutParams(MATCH, WRAP));
+        }
+    }
+
+    private View desktopCell(PackageManager pm, String pkg) {
+        String label = pkg;
+        Drawable icon = pm.getDefaultActivityIcon();
+        try {
+            ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
+            label = pm.getApplicationLabel(info).toString();
+            icon = pm.getApplicationIcon(info);
+        } catch (PackageManager.NameNotFoundException missing) {
+            // Keep the cell so the user can long-press to remove it.
+        }
+        final String appLabel = label;
+
+        LinearLayout cell = vertical();
+        cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        cell.setPadding(dp(4), dp(10), dp(4), dp(10));
+        cell.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(dark ? 0x33FFFFFF : 0x1F214CC9),
+                rounded(Color.TRANSPARENT, 16), rounded(Color.WHITE, 16)));
+        cell.setContentDescription(getString(R.string.open_app, appLabel));
+        cell.setOnClickListener(view -> launchApp(pkg));
+        cell.setOnLongClickListener(view -> {
+            removeImportedApp(pkg, appLabel);
+            return true;
+        });
+
+        ImageView iconView = new ImageView(this);
+        iconView.setImageDrawable(icon);
+        iconView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        cell.addView(iconView, new LinearLayout.LayoutParams(dp(52), dp(52)));
+
+        TextView name = text(12, ink, Typeface.DEFAULT);
+        name.setText(appLabel);
+        name.setGravity(Gravity.CENTER);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams nameLayout =
+                new LinearLayout.LayoutParams(MATCH, WRAP);
+        nameLayout.topMargin = dp(6);
+        cell.addView(name, nameLayout);
+        return cell;
+    }
+
+    private View importedAppsCard() {
+        LinearLayout card = surfaceCard();
+        LinearLayout header = horizontal();
+        TextView label = text(18, ink, BOLD);
+        label.setText(R.string.my_apps);
+        header.addView(label, new LinearLayout.LayoutParams(0, WRAP, 1));
+        Button add = button(R.string.add_apps, 0, blue, 0x33FFFFFF, 14);
+        add.setTextSize(13);
+        add.setOnClickListener(view -> showAppPicker());
+        header.addView(add, new LinearLayout.LayoutParams(WRAP, WRAP));
+        addSection(card, header, 0);
+
+        importedList = vertical();
+        addSection(card, importedList, 6);
+        populateImportedApps();
+        return card;
+    }
+
+    private LinearLayout surfaceCard() {
+        LinearLayout card = vertical();
+        GradientDrawable cardBackground = rounded(surface, 21);
+        cardBackground.setStroke(dp(1), surfaceStroke);
+        card.setBackground(cardBackground);
+        card.setPadding(dp(17), dp(17), dp(17), dp(17));
+        return card;
+    }
+
+    private void openGoogleServices() {
+        // vivo's "谷歌基础服务管理" switch page cannot be deep-linked
+        // (non-exported), so open the Accounts page where its entry lives.
+        try {
+            startActivity(new Intent(Settings.ACTION_SYNC_SETTINGS));
+        } catch (ActivityNotFoundException | SecurityException ignored) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS));
+            } catch (ActivityNotFoundException ignoredAgain) {
+            }
+        }
+    }
+
+    private void loadImportedPackages() {
+        importedPackages.clear();
+        String saved = getSharedPreferences(SHORTCUT_PREFS, MODE_PRIVATE)
+                .getString(PREF_IMPORTED, "");
+        if (saved == null || saved.isEmpty()) {
+            return;
+        }
+        for (String pkg : saved.split("\n")) {
+            String trimmed = pkg.trim();
+            if (!trimmed.isEmpty() && !importedPackages.contains(trimmed)) {
+                importedPackages.add(trimmed);
+            }
+        }
+    }
+
+    private void saveImportedPackages() {
+        StringBuilder joined = new StringBuilder();
+        for (String pkg : importedPackages) {
+            if (joined.length() > 0) {
+                joined.append('\n');
+            }
+            joined.append(pkg);
+        }
+        getSharedPreferences(SHORTCUT_PREFS, MODE_PRIVATE).edit()
+                .putString(PREF_IMPORTED, joined.toString()).apply();
+    }
+
+    private void refreshImportedApps() {
+        populateImportedApps();
+    }
+
+    private void populateImportedApps() {
+        populateImportedGrid();
+        if (importedList == null) {
+            return;
+        }
+        importedList.removeAllViews();
+        if (importedPackages.isEmpty()) {
+            TextView empty = text(13, muted, Typeface.DEFAULT);
+            empty.setText(R.string.imported_empty);
+            empty.setPadding(0, dp(8), 0, dp(2));
+            importedList.addView(empty, new LinearLayout.LayoutParams(MATCH, WRAP));
+            return;
+        }
+        PackageManager pm = getPackageManager();
+        boolean first = true;
+        for (String pkg : new ArrayList<>(importedPackages)) {
+            if (!first) {
+                View divider = new View(this);
+                divider.setBackgroundColor(dividerColor);
+                importedList.addView(divider, new LinearLayout.LayoutParams(MATCH, dp(1)));
+            }
+            first = false;
+            importedList.addView(importedAppRow(pm, pkg),
+                    new LinearLayout.LayoutParams(MATCH, WRAP));
+        }
+    }
+
+    private View importedAppRow(PackageManager pm, String pkg) {
+        String label = pkg;
+        Drawable icon = pm.getDefaultActivityIcon();
+        try {
+            ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
+            label = pm.getApplicationLabel(info).toString();
+            icon = pm.getApplicationIcon(info);
+        } catch (PackageManager.NameNotFoundException missing) {
+            // Keep the row so the user can still remove it.
+        }
+        final String appLabel = label;
+
+        LinearLayout row = horizontal();
+        row.setPadding(dp(4), dp(9), dp(2), dp(9));
+        row.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(dark ? 0x33FFFFFF : 0x1F214CC9),
+                rounded(Color.TRANSPARENT, 12), rounded(Color.WHITE, 12)));
+        row.setContentDescription(getString(R.string.open_app, appLabel));
+        row.setOnClickListener(view -> launchApp(pkg));
+        row.setOnLongClickListener(view -> {
+            removeImportedApp(pkg, appLabel);
+            return true;
+        });
+
+        ImageView iconView = new ImageView(this);
+        iconView.setImageDrawable(icon);
+        iconView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(iconView, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
+        LinearLayout texts = vertical();
+        TextView name = text(16, ink, MEDIUM);
+        name.setText(appLabel);
+        name.setSingleLine(true);
+        texts.addView(name, new LinearLayout.LayoutParams(MATCH, WRAP));
+        TextView packageName = text(11, muted, Typeface.DEFAULT);
+        packageName.setText(pkg);
+        packageName.setSingleLine(true);
+        texts.addView(packageName, new LinearLayout.LayoutParams(MATCH, WRAP));
+        LinearLayout.LayoutParams textsLayout = new LinearLayout.LayoutParams(0, WRAP, 1);
+        textsLayout.setMarginStart(dp(12));
+        row.addView(texts, textsLayout);
+
+        Button remove = new Button(this);
+        remove.setText("×");
+        remove.setTextSize(20);
+        remove.setTextColor(muted);
+        remove.setAllCaps(false);
+        remove.setMinWidth(dp(44));
+        remove.setMinimumWidth(dp(44));
+        remove.setMinHeight(dp(44));
+        remove.setMinimumHeight(dp(44));
+        remove.setPadding(0, 0, 0, 0);
+        remove.setStateListAnimator(null);
+        remove.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(dark ? 0x33FFFFFF : 0x1F214CC9),
+                rounded(Color.TRANSPARENT, 12), rounded(Color.WHITE, 12)));
+        remove.setContentDescription(getString(R.string.remove_app, appLabel));
+        remove.setOnClickListener(view -> removeImportedApp(pkg, appLabel));
+        row.addView(remove, new LinearLayout.LayoutParams(WRAP, WRAP));
+        return row;
+    }
+
+    private void launchApp(String pkg) {
+        Intent intent = getPackageManager().getLaunchIntentForPackage(pkg);
+        if (intent == null) {
+            Toast.makeText(this, R.string.app_unavailable, Toast.LENGTH_LONG).show();
+            return;
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException | SecurityException failure) {
+            Toast.makeText(this, R.string.app_unavailable, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void removeImportedApp(String pkg, String label) {
+        importedPackages.remove(pkg);
+        saveImportedPackages();
+        populateImportedApps();
+        Toast.makeText(this, getString(R.string.removed_app, label), Toast.LENGTH_SHORT).show();
+    }
+
+    private static final class AppEntry {
+        final String label;
+        final String packageName;
+        final Drawable icon;
+
+        AppEntry(String label, String packageName, Drawable icon) {
+            this.label = label;
+            this.packageName = packageName;
+            this.icon = icon;
+        }
+    }
+
+    private List<AppEntry> loadLaunchableApps() {
+        PackageManager pm = getPackageManager();
+        Intent launcher = new Intent(Intent.ACTION_MAIN);
+        launcher.addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> resolved = pm.queryIntentActivities(launcher, 0);
+        Set<String> seen = new HashSet<>();
+        List<AppEntry> entries = new ArrayList<>();
+        for (ResolveInfo info : resolved) {
+            String pkg = info.activityInfo.packageName;
+            if (pkg.equals(getPackageName()) || !seen.add(pkg)) {
+                continue;
+            }
+            String label = info.loadLabel(pm).toString();
+            Drawable icon;
+            try {
+                icon = pm.getApplicationIcon(pkg);
+            } catch (PackageManager.NameNotFoundException missing) {
+                icon = pm.getDefaultActivityIcon();
+            }
+            entries.add(new AppEntry(label, pkg, icon));
+        }
+        final Collator collator = Collator.getInstance(Locale.CHINA);
+        Collections.sort(entries, (a, b) -> {
+            int byLabel = collator.compare(a.label, b.label);
+            return byLabel != 0 ? byLabel : a.packageName.compareTo(b.packageName);
+        });
+        return entries;
+    }
+
+    private void showAppPicker() {
+        Toast.makeText(this, R.string.loading_apps, Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            List<AppEntry> entries = loadLaunchableApps();
+            runOnUiThread(() -> {
+                if (!isDestroyed()) {
+                    showAppPickerDialog(entries);
+                }
+            });
+        }).start();
+    }
+
+    private void showAppPickerDialog(List<AppEntry> entries) {
+        Set<String> selected = new LinkedHashSet<>(importedPackages);
+        List<AppEntry> filtered = new ArrayList<>(entries);
+
+        LinearLayout container = vertical();
+        container.setPadding(dp(20), dp(12), dp(20), 0);
+
+        EditText search = new EditText(this);
+        search.setHint(R.string.search_apps);
+        search.setSingleLine(true);
+        search.setTextColor(ink);
+        search.setHintTextColor(muted);
+        search.setTextSize(15);
+        search.setPadding(dp(14), dp(10), dp(14), dp(10));
+        search.setBackground(rounded(segmentBackground, 12));
+        container.addView(search, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        ListView list = new ListView(this);
+        list.setDivider(new ColorDrawable(dividerColor));
+        list.setDividerHeight(dp(1));
+        BaseAdapter adapter = new BaseAdapter() {
+            @Override
+            public int getCount() {
+                return filtered.size();
+            }
+
+            @Override
+            public AppEntry getItem(int position) {
+                return filtered.get(position);
+            }
+
+            @Override
+            public long getItemId(int position) {
+                return position;
+            }
+
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                AppEntry entry = getItem(position);
+                LinearLayout row = horizontal();
+                row.setPadding(dp(6), dp(9), dp(6), dp(9));
+                ImageView iconView = new ImageView(MainActivity.this);
+                iconView.setImageDrawable(entry.icon);
+                iconView.setImportantForAccessibility(
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                row.addView(iconView, new LinearLayout.LayoutParams(dp(40), dp(40)));
+                TextView name = text(16, ink, Typeface.DEFAULT);
+                name.setText(entry.label);
+                name.setSingleLine(true);
+                LinearLayout.LayoutParams nameLayout =
+                        new LinearLayout.LayoutParams(0, WRAP, 1);
+                nameLayout.setMarginStart(dp(12));
+                row.addView(name, nameLayout);
+                CheckBox check = new CheckBox(MainActivity.this);
+                check.setChecked(selected.contains(entry.packageName));
+                check.setFocusable(false);
+                check.setClickable(false);
+                check.setImportantForAccessibility(
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                row.addView(check, new LinearLayout.LayoutParams(WRAP, WRAP));
+                row.setContentDescription(entry.label);
+                return row;
+            }
+        };
+        list.setAdapter(adapter);
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            AppEntry entry = filtered.get(position);
+            if (!selected.remove(entry.packageName)) {
+                selected.add(entry.packageName);
+            }
+            adapter.notifyDataSetChanged();
+        });
+        LinearLayout.LayoutParams listLayout =
+                new LinearLayout.LayoutParams(MATCH, dp(420));
+        listLayout.topMargin = dp(10);
+        container.addView(list, listLayout);
+
+        search.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence text, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence text, int start, int before, int count) {
+                String query = text.toString().trim().toLowerCase(Locale.ROOT);
+                filtered.clear();
+                for (AppEntry entry : entries) {
+                    if (query.isEmpty()
+                            || entry.label.toLowerCase(Locale.ROOT).contains(query)
+                            || entry.packageName.toLowerCase(Locale.ROOT).contains(query)) {
+                        filtered.add(entry);
+                    }
+                }
+                adapter.notifyDataSetChanged();
+            }
+
+            @Override
+            public void afterTextChanged(Editable text) {
+            }
+        });
+
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.picker_title)
+                .setView(container)
+                .setPositiveButton(R.string.done, (dialog, which) -> {
+                    importedPackages.clear();
+                    for (AppEntry entry : entries) {
+                        if (selected.contains(entry.packageName)) {
+                            importedPackages.add(entry.packageName);
+                        }
+                    }
+                    saveImportedPackages();
+                    populateImportedApps();
+                    Toast.makeText(this,
+                            getString(R.string.imported_count, importedPackages.size()),
+                            Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
     private View addressCard() {
         LinearLayout card = new AddressCard();
         GradientDrawable addressBackground = new GradientDrawable(
@@ -355,6 +992,11 @@ public final class MainActivity extends Activity {
         address.setTextDirection(View.TEXT_DIRECTION_LTR);
         address.setGravity(Gravity.START);
         addSection(card, address, 10);
+
+        refreshButton = button(R.string.refresh, 0, blue, 0x33FFFFFF, 14);
+        refreshButton.setContentDescription(getString(R.string.refresh_lookup));
+        refreshButton.setOnClickListener(view -> refresh());
+        addSection(card, refreshButton, 14);
         return card;
     }
 
@@ -367,10 +1009,9 @@ public final class MainActivity extends Activity {
 
         LinearLayout header = horizontal();
         ImageView marker = icon(R.drawable.ic_pin);
-        marker.setBackground(rounded(markerBackground, 12));
         marker.setColorFilter(pinTint);
-        marker.setPadding(dp(8), dp(8), dp(8), dp(8));
-        header.addView(marker, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        marker.setPadding(dp(4), dp(4), dp(4), dp(4));
+        header.addView(marker, new LinearLayout.LayoutParams(dp(32), dp(32)));
         TextView label = text(18, ink, BOLD);
         label.setText(R.string.ip_location);
         if (Build.VERSION.SDK_INT >= 28) {
@@ -379,6 +1020,10 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams labelLayout = new LinearLayout.LayoutParams(0, WRAP, 1);
         labelLayout.setMarginStart(dp(10));
         header.addView(label, labelLayout);
+        homeRefreshButton = imageIconButton(R.drawable.ic_refresh);
+        homeRefreshButton.setContentDescription(getString(R.string.refresh_lookup));
+        homeRefreshButton.setOnClickListener(view -> refresh());
+        header.addView(homeRefreshButton, new LinearLayout.LayoutParams(dp(42), dp(42)));
         addSection(card, header, 0);
 
         LinearLayout places = horizontal();
@@ -441,10 +1086,7 @@ public final class MainActivity extends Activity {
         showAddress(R.string.loading);
         showDetails(null);
         showStatus(null);
-        refreshButton.setText(R.string.refreshing);
-        refreshButton.setContentDescription(getString(R.string.loading));
-        refreshButton.setEnabled(false);
-        refreshButton.setAlpha(0.72f);
+        setRefreshButtonState(true);
         worker.execute(() -> {
             IpLookup.Result result;
             try {
@@ -466,10 +1108,7 @@ public final class MainActivity extends Activity {
         current = result;
         loading = false;
         lookupFinished = true;
-        refreshButton.setText(R.string.refresh);
-        refreshButton.setContentDescription(getString(R.string.refresh_lookup));
-        refreshButton.setEnabled(true);
-        refreshButton.setAlpha(1);
+        setRefreshButtonState(false);
         showDetails(result);
 
         if (result == null) {
@@ -478,11 +1117,15 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        address.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        address.setTextSize(result.ip.length() > 23 ? 21 : 31);
-        address.setText(result.ip);
-        copy.setEnabled(true);
-        copy.setAlpha(1);
+        if (address != null) {
+            address.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            address.setTextSize(result.ip.length() > 23 ? 21 : 31);
+            address.setText(result.ip);
+        }
+        if (copy != null) {
+            copy.setEnabled(true);
+            copy.setAlpha(1);
+        }
 
         if (!result.hasLocation()) {
             showStatus(getString(R.string.partial_result));
@@ -493,11 +1136,15 @@ public final class MainActivity extends Activity {
     }
 
     private void showAddress(int label) {
-        address.setTypeface(BOLD);
-        address.setTextSize(28);
-        address.setText(label);
-        copy.setEnabled(false);
-        copy.setAlpha(0.54f);
+        if (address != null) {
+            address.setTypeface(BOLD);
+            address.setTextSize(28);
+            address.setText(label);
+        }
+        if (copy != null) {
+            copy.setEnabled(false);
+            copy.setAlpha(0.54f);
+        }
     }
 
     private void showDetails(IpLookup.Result result) {
@@ -510,6 +1157,9 @@ public final class MainActivity extends Activity {
     }
 
     private void showValue(TextView view, String value, int placeholder) {
+        if (view == null) {
+            return;
+        }
         if (value == null || value.isEmpty()) {
             view.setText(placeholder);
         } else {
@@ -519,6 +1169,9 @@ public final class MainActivity extends Activity {
 
     private void showStatus(String message) {
         statusMessage = message;
+        if (status == null) {
+            return;
+        }
         status.setText(message);
         status.setVisibility(message == null ? View.GONE : View.VISIBLE);
     }
