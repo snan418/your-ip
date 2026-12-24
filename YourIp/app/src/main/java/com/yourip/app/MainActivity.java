@@ -36,6 +36,7 @@ import android.text.format.DateFormat;
 import android.util.Log;
 import android.view.DisplayCutout;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ViewGroup;
 import android.view.View;
@@ -120,6 +121,7 @@ public final class MainActivity extends Activity {
     private LinearLayout importedList;
     private LinearLayout importedGrid;
     private final List<View> gridCells = new ArrayList<>();
+    private final List<View> listRows = new ArrayList<>();
     private Switch googleSwitch;
     private boolean updatingGoogleSwitch;
     private boolean settingsOpen;
@@ -591,7 +593,7 @@ public final class MainActivity extends Activity {
         cell.setBackground(cellBackground());
         cell.setContentDescription(getString(R.string.open_app, appLabel));
         cell.setOnClickListener(view -> launchApp(pkg));
-        attachDragReorder(cell, index);
+        attachDragReorder(cell, index, true);
         gridCells.add(cell);
 
         ImageView iconView = new ImageView(this);
@@ -617,66 +619,93 @@ public final class MainActivity extends Activity {
                 rounded(Color.TRANSPARENT, 16), rounded(Color.WHITE, 16));
     }
 
-    // Long-press a home grid cell, drag it to a new slot, release to drop.
-    // The dragged cell follows the finger; the target slot is highlighted.
-    private void attachDragReorder(View cell, int index) {
+    // Long-press a cell/row, drag it to a new slot, release to drop.
+    // Touch is handled manually so the drag stream is never stolen:
+    // the parent ScrollView may still intercept a plain scroll before the
+    // long-press fires (we then get ACTION_CANCEL and stand down).
+    private void attachDragReorder(View cell, int index, boolean grid) {
         final float[] downRaw = new float[2];
         final boolean[] dragging = {false};
         final int[] target = {index};
-        cell.setOnLongClickListener(view -> {
+        final Runnable[] longPress = new Runnable[1];
+        longPress[0] = () -> {
             dragging[0] = true;
             target[0] = index;
-            view.getParent().requestDisallowInterceptTouchEvent(true);
-            view.bringToFront();
-            view.setScaleX(1.08f);
-            view.setScaleY(1.08f);
-            view.setElevation(dp(6));
-            return true;
-        });
+            cell.getParent().requestDisallowInterceptTouchEvent(true);
+            // No bringToFront(): in a LinearLayout it reorders the child
+            // to the end of the row. Elevation alone lifts it visually.
+            cell.setZ(dp(6));
+            cell.setScaleX(1.06f);
+            cell.setScaleY(1.06f);
+            cell.setElevation(dp(6));
+            cell.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        };
         cell.setOnTouchListener((view, event) -> {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     downRaw[0] = event.getRawX();
                     downRaw[1] = event.getRawY();
-                    return false;
+                    dragging[0] = false;
+                    view.postDelayed(longPress[0], 350);
+                    return true;
                 case MotionEvent.ACTION_MOVE:
                     if (!dragging[0]) {
-                        return false;
+                        if (Math.abs(event.getRawX() - downRaw[0]) > dp(12)
+                                || Math.abs(event.getRawY() - downRaw[1]) > dp(12)) {
+                            view.removeCallbacks(longPress[0]);
+                        }
+                        return true;
                     }
-                    view.setTranslationX(event.getRawX() - downRaw[0]);
+                    view.setTranslationX(grid ? event.getRawX() - downRaw[0] : 0);
                     view.setTranslationY(event.getRawY() - downRaw[1]);
-                    int newTarget = dragTargetIndex(event.getRawX(), event.getRawY());
+                    int newTarget = grid
+                            ? dragTargetIndex(event.getRawX(), event.getRawY())
+                            : listTargetIndex(event.getRawY());
                     if (newTarget != target[0]) {
-                        highlightGridCell(target[0], false);
+                        highlightCell(target[0], grid, false);
                         target[0] = newTarget;
-                        highlightGridCell(target[0], true);
+                        highlightCell(target[0], grid, true);
                     }
                     return true;
                 case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
+                    view.removeCallbacks(longPress[0]);
                     if (!dragging[0]) {
-                        return false;
+                        view.performClick();
+                        return true;
                     }
+                    finishDrag(view, index, target[0], grid);
                     dragging[0] = false;
-                    highlightGridCell(target[0], false);
-                    view.setTranslationX(0);
-                    view.setTranslationY(0);
-                    view.setScaleX(1f);
-                    view.setScaleY(1f);
-                    view.setElevation(0);
-                    if (target[0] != index
-                            && index < importedPackages.size()
-                            && target[0] < importedPackages.size()) {
-                        String moved = importedPackages.remove(index);
-                        importedPackages.add(target[0], moved);
-                        saveImportedPackages();
-                        populateImportedGrid();
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    view.removeCallbacks(longPress[0]);
+                    if (dragging[0]) {
+                        finishDrag(view, index, index, grid);
+                        dragging[0] = false;
                     }
                     return true;
                 default:
-                    return dragging[0];
+                    return true;
             }
         });
+    }
+
+    private void finishDrag(View view, int index, int target, boolean grid) {
+        highlightCell(target, grid, false);
+        view.setTranslationX(0);
+        view.setTranslationY(0);
+        view.setScaleX(1f);
+        view.setScaleY(1f);
+        view.setElevation(0);
+        view.setZ(0);
+        if (target != index
+                && index < importedPackages.size()
+                && target < importedPackages.size()) {
+            String moved = importedPackages.remove(index);
+            importedPackages.add(target, moved);
+            saveImportedPackages();
+            populateImportedGrid();
+            populateImportedApps();
+        }
     }
 
     private int dragTargetIndex(float rawX, float rawY) {
@@ -694,13 +723,24 @@ public final class MainActivity extends Activity {
         return Math.min(row * 4 + col, importedPackages.size() - 1);
     }
 
-    private void highlightGridCell(int index, boolean highlighted) {
-        if (index < 0 || index >= gridCells.size()) {
+    private int listTargetIndex(float rawY) {
+        if (importedList == null || listRows.isEmpty()) {
+            return 0;
+        }
+        int[] location = new int[2];
+        importedList.getLocationOnScreen(location);
+        int rowHeight = Math.max(1, importedList.getHeight() / listRows.size());
+        int row = (int) ((rawY - location[1]) / rowHeight);
+        return Math.max(0, Math.min(row, importedPackages.size() - 1));
+    }
+
+    private void highlightCell(int index, boolean grid, boolean highlighted) {
+        List<View> cells = grid ? gridCells : listRows;
+        if (index < 0 || index >= cells.size()) {
             return;
         }
-        View cell = gridCells.get(index);
-        cell.setBackground(highlighted
-                ? rounded(dark ? 0xFF22345E : 0xFFE9EFFF, 16)
+        cells.get(index).setBackground(highlighted
+                ? rounded(dark ? 0xFF22345E : 0xFFE9EFFF, grid ? 16 : 12)
                 : cellBackground());
     }
 
@@ -776,6 +816,7 @@ public final class MainActivity extends Activity {
     }
 
     private void populateImportedApps() {
+        listRows.clear();
         populateImportedGrid();
         if (importedList == null) {
             return;
@@ -789,20 +830,19 @@ public final class MainActivity extends Activity {
             return;
         }
         PackageManager pm = getPackageManager();
-        boolean first = true;
-        for (String pkg : new ArrayList<>(importedPackages)) {
-            if (!first) {
+        List<String> packages = new ArrayList<>(importedPackages);
+        for (int i = 0; i < packages.size(); i++) {
+            if (i > 0) {
                 View divider = new View(this);
                 divider.setBackgroundColor(dividerColor);
                 importedList.addView(divider, new LinearLayout.LayoutParams(MATCH, dp(1)));
             }
-            first = false;
-            importedList.addView(importedAppRow(pm, pkg),
+            importedList.addView(importedAppRow(pm, packages.get(i), i),
                     new LinearLayout.LayoutParams(MATCH, WRAP));
         }
     }
 
-    private View importedAppRow(PackageManager pm, String pkg) {
+    private View importedAppRow(PackageManager pm, String pkg, int index) {
         String label = pkg;
         Drawable icon = pm.getDefaultActivityIcon();
         try {
@@ -821,6 +861,8 @@ public final class MainActivity extends Activity {
                 rounded(Color.TRANSPARENT, 12), rounded(Color.WHITE, 12)));
         row.setContentDescription(getString(R.string.open_app, appLabel));
         row.setOnClickListener(view -> launchApp(pkg));
+        attachDragReorder(row, index, false);
+        listRows.add(row);
 
         ImageView iconView = new ImageView(this);
         iconView.setImageDrawable(icon);
