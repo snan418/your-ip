@@ -4,7 +4,7 @@ Your ip 查询当前公网 IPv4 或 IPv6，并显示国家或地区、省／州�
 
 ## 下载
 
-- [Android 1.7.0 安装包](https://github.com/snan418/your-ip/releases/latest/download/Your-ip-1.7.0.apk)，适用于 Android 6.0 及以上。注意：此包为测试签名，装过旧正式版的用户升级前请先卸载旧版。
+- [Android 1.7.1 安装包](https://github.com/snan418/your-ip/releases/latest/download/Your-ip-1.7.1.apk)，适用于 Android 6.0 及以上。注意：此包为测试签名，装过旧正式版的用户升级前请先卸载旧版。
 - [Windows 1.2.0 便携版](https://github.com/snan418/your-ip/releases/latest/download/Your-ip-Windows-1.2.0.exe)，适用于装有 .NET Framework 4.8 或更新版本的 Windows 10／11。双击打开，按 F5 刷新。
 
 ## 源码与构建

@@ -36,6 +36,7 @@ import android.text.format.DateFormat;
 import android.util.Log;
 import android.view.DisplayCutout;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.ViewGroup;
 import android.view.View;
 import android.view.Window;
@@ -118,6 +119,7 @@ public final class MainActivity extends Activity {
     private ImageButton homeRefreshButton;
     private LinearLayout importedList;
     private LinearLayout importedGrid;
+    private final List<View> gridCells = new ArrayList<>();
     private Switch googleSwitch;
     private boolean updatingGoogleSwitch;
     private boolean settingsOpen;
@@ -545,6 +547,7 @@ public final class MainActivity extends Activity {
             return;
         }
         importedGrid.removeAllViews();
+        gridCells.clear();
         if (importedPackages.isEmpty()) {
             TextView empty = text(13, muted, Typeface.DEFAULT);
             empty.setText(R.string.imported_empty_home);
@@ -559,7 +562,7 @@ public final class MainActivity extends Activity {
             row.setGravity(Gravity.TOP);
             for (int i = 0; i < 4; i++) {
                 if (start + i < packages.size()) {
-                    row.addView(desktopCell(pm, packages.get(start + i)),
+                    row.addView(desktopCell(pm, packages.get(start + i), start + i),
                             new LinearLayout.LayoutParams(0, WRAP, 1));
                 } else {
                     row.addView(new View(this),
@@ -570,7 +573,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private View desktopCell(PackageManager pm, String pkg) {
+    private View desktopCell(PackageManager pm, String pkg, int index) {
         String label = pkg;
         Drawable icon = pm.getDefaultActivityIcon();
         try {
@@ -578,22 +581,18 @@ public final class MainActivity extends Activity {
             label = pm.getApplicationLabel(info).toString();
             icon = pm.getApplicationIcon(info);
         } catch (PackageManager.NameNotFoundException missing) {
-            // Keep the cell so the user can long-press to remove it.
+            // Keep the cell; it can be removed from Settings.
         }
         final String appLabel = label;
 
         LinearLayout cell = vertical();
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
         cell.setPadding(dp(4), dp(10), dp(4), dp(10));
-        cell.setBackground(new RippleDrawable(
-                ColorStateList.valueOf(dark ? 0x33FFFFFF : 0x1F214CC9),
-                rounded(Color.TRANSPARENT, 16), rounded(Color.WHITE, 16)));
+        cell.setBackground(cellBackground());
         cell.setContentDescription(getString(R.string.open_app, appLabel));
         cell.setOnClickListener(view -> launchApp(pkg));
-        cell.setOnLongClickListener(view -> {
-            removeImportedApp(pkg, appLabel);
-            return true;
-        });
+        attachDragReorder(cell, index);
+        gridCells.add(cell);
 
         ImageView iconView = new ImageView(this);
         iconView.setImageDrawable(icon);
@@ -610,6 +609,99 @@ public final class MainActivity extends Activity {
         nameLayout.topMargin = dp(6);
         cell.addView(name, nameLayout);
         return cell;
+    }
+
+    private RippleDrawable cellBackground() {
+        return new RippleDrawable(
+                ColorStateList.valueOf(dark ? 0x33FFFFFF : 0x1F214CC9),
+                rounded(Color.TRANSPARENT, 16), rounded(Color.WHITE, 16));
+    }
+
+    // Long-press a home grid cell, drag it to a new slot, release to drop.
+    // The dragged cell follows the finger; the target slot is highlighted.
+    private void attachDragReorder(View cell, int index) {
+        final float[] downRaw = new float[2];
+        final boolean[] dragging = {false};
+        final int[] target = {index};
+        cell.setOnLongClickListener(view -> {
+            dragging[0] = true;
+            target[0] = index;
+            view.getParent().requestDisallowInterceptTouchEvent(true);
+            view.bringToFront();
+            view.setScaleX(1.08f);
+            view.setScaleY(1.08f);
+            view.setElevation(dp(6));
+            return true;
+        });
+        cell.setOnTouchListener((view, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downRaw[0] = event.getRawX();
+                    downRaw[1] = event.getRawY();
+                    return false;
+                case MotionEvent.ACTION_MOVE:
+                    if (!dragging[0]) {
+                        return false;
+                    }
+                    view.setTranslationX(event.getRawX() - downRaw[0]);
+                    view.setTranslationY(event.getRawY() - downRaw[1]);
+                    int newTarget = dragTargetIndex(event.getRawX(), event.getRawY());
+                    if (newTarget != target[0]) {
+                        highlightGridCell(target[0], false);
+                        target[0] = newTarget;
+                        highlightGridCell(target[0], true);
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (!dragging[0]) {
+                        return false;
+                    }
+                    dragging[0] = false;
+                    highlightGridCell(target[0], false);
+                    view.setTranslationX(0);
+                    view.setTranslationY(0);
+                    view.setScaleX(1f);
+                    view.setScaleY(1f);
+                    view.setElevation(0);
+                    if (target[0] != index
+                            && index < importedPackages.size()
+                            && target[0] < importedPackages.size()) {
+                        String moved = importedPackages.remove(index);
+                        importedPackages.add(target[0], moved);
+                        saveImportedPackages();
+                        populateImportedGrid();
+                    }
+                    return true;
+                default:
+                    return dragging[0];
+            }
+        });
+    }
+
+    private int dragTargetIndex(float rawX, float rawY) {
+        if (importedGrid == null || gridCells.isEmpty()) {
+            return 0;
+        }
+        int[] location = new int[2];
+        importedGrid.getLocationOnScreen(location);
+        int cellWidth = Math.max(1, importedGrid.getWidth() / 4);
+        int cellHeight = Math.max(1, gridCells.get(0).getHeight());
+        int col = (int) ((rawX - location[0]) / cellWidth);
+        int row = (int) ((rawY - location[1]) / cellHeight);
+        col = Math.max(0, Math.min(3, col));
+        row = Math.max(0, row);
+        return Math.min(row * 4 + col, importedPackages.size() - 1);
+    }
+
+    private void highlightGridCell(int index, boolean highlighted) {
+        if (index < 0 || index >= gridCells.size()) {
+            return;
+        }
+        View cell = gridCells.get(index);
+        cell.setBackground(highlighted
+                ? rounded(dark ? 0xFF22345E : 0xFFE9EFFF, 16)
+                : cellBackground());
     }
 
     private View importedAppsCard() {
@@ -729,10 +821,6 @@ public final class MainActivity extends Activity {
                 rounded(Color.TRANSPARENT, 12), rounded(Color.WHITE, 12)));
         row.setContentDescription(getString(R.string.open_app, appLabel));
         row.setOnClickListener(view -> launchApp(pkg));
-        row.setOnLongClickListener(view -> {
-            removeImportedApp(pkg, appLabel);
-            return true;
-        });
 
         ImageView iconView = new ImageView(this);
         iconView.setImageDrawable(icon);
