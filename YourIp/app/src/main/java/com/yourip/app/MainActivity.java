@@ -197,9 +197,9 @@ public final class MainActivity extends Activity {
             markerBackground = 0xFFE9EFFF;
             pinTint = 0xFF214CC9;
             segmentBackground = 0xFFE6ECF9;
-            addressStart = 0xFF101E3C;
-            addressEnd = 0xFF1B3262;
-            copyBackground = 0xFF314C7B;
+            addressStart = 0xFFFFFFFF;
+            addressEnd = 0xFFFFFFFF;
+            copyBackground = 0xFFE6ECF9;
         }
     }
 
@@ -675,11 +675,10 @@ public final class MainActivity extends Activity {
 
         googleSwitch = new StretchToggle();
         googleSwitch.setContentDescription(getString(R.string.google_services));
-        googleSwitch.setOnClickListener(view -> {
-            googleSwitch.setCheckedState(!googleSwitch.isCheckedState(), true);
-            openGoogleServices();
-            refreshGoogleSwitch();
-        });
+        // No animation on tap: jump to system settings first, and let
+        // onStart -> refreshGoogleSwitch play the elastic animation when
+        // the user comes back with the real new state.
+        googleSwitch.setOnClickListener(view -> openGoogleServices());
         row.addView(googleSwitch, new LinearLayout.LayoutParams(WRAP, WRAP));
         addSection(card, row, 0);
         refreshGoogleSwitch();
@@ -699,7 +698,15 @@ public final class MainActivity extends Activity {
         } catch (PackageManager.NameNotFoundException missing) {
             installed = false;
         }
-        googleSwitch.setCheckedState(installed && enabled, true);
+        boolean state = installed && enabled;
+        if (state != googleSwitch.isCheckedState()) {
+            // Returning from system settings with a new state: wait a beat
+            // so the elastic animation plays in full view, not mid-transition.
+            googleSwitch.postDelayed(
+                    () -> googleSwitch.setCheckedState(state, true), 380);
+        } else {
+            googleSwitch.setCheckedState(state, false);
+        }
         googleSwitch.setEnabled(installed);
         googleSwitch.setAlpha(installed ? 1f : 0.4f);
     }
@@ -1277,22 +1284,29 @@ public final class MainActivity extends Activity {
         GradientDrawable addressBackground = new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT, new int[]{addressStart, addressEnd});
         addressBackground.setCornerRadius(dp(23));
+        if (!dark) {
+            addressBackground.setStroke(dp(1), surfaceStroke);
+        }
         card.setBackground(addressBackground);
         card.setClipToOutline(true);
         card.setPadding(dp(21), dp(18), dp(18), dp(21));
 
         LinearLayout header = horizontal();
-        TextView label = text(15, CARD_LABEL, MEDIUM);
+        TextView label = text(15, dark ? CARD_LABEL : muted, MEDIUM);
         label.setText(R.string.public_ip);
         header.addView(label, new LinearLayout.LayoutParams(0, WRAP, 1));
         copy = button(R.string.copy, R.drawable.ic_copy, copyBackground, 0x33FFFFFF, 14);
         copy.setTextSize(13);
+        if (!dark) {
+            copy.setTextColor(ink);
+            copy.setCompoundDrawableTintList(ColorStateList.valueOf(ink));
+        }
         copy.setContentDescription(getString(R.string.copy_ip));
         copy.setOnClickListener(view -> copyAddress());
         header.addView(copy, new LinearLayout.LayoutParams(WRAP, WRAP));
         addSection(card, header, 0);
 
-        address = text(30, Color.WHITE, BOLD);
+        address = text(30, dark ? Color.WHITE : ink, BOLD);
         address.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
         address.setTextDirection(View.TEXT_DIRECTION_LTR);
         address.setGravity(Gravity.START);
