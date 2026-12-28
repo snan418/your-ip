@@ -1,5 +1,6 @@
 package com.yourip.app;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
@@ -38,6 +39,8 @@ import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.view.ViewGroup;
 import android.view.View;
 import android.view.Window;
@@ -122,7 +125,7 @@ public final class MainActivity extends Activity {
     private LinearLayout importedGrid;
     private final List<View> gridCells = new ArrayList<>();
     private final List<View> listRows = new ArrayList<>();
-    private Switch googleSwitch;
+    private StretchToggle googleSwitch;
     private boolean updatingGoogleSwitch;
     private boolean settingsOpen;
     private final List<String> importedPackages = new ArrayList<>();
@@ -387,7 +390,132 @@ public final class MainActivity extends Activity {
             addSection(content, quickOpenCard(), 14);
             addSection(content, myAppsGridCard(), 14);
         }
+        elasticEntrance(content);
         return root;
+    }
+
+    // DawnUI "Elastic" micro-interactions, reimplemented natively:
+    // squash on press, spring overshoot on release.
+    private void elasticPress(View view) {
+        view.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    v.animate().cancel();
+                    v.animate().scaleX(0.94f).scaleY(0.9f).setDuration(90)
+                            .setInterpolator(new DecelerateInterpolator()).start();
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    v.animate().cancel();
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(340)
+                            .setInterpolator(new OvershootInterpolator(3.2f)).start();
+                    break;
+                default:
+                    break;
+            }
+            return false;
+        });
+    }
+
+    private void elasticPop(View view) {
+        if (view == null) {
+            return;
+        }
+        view.setScaleX(0.82f);
+        view.setScaleY(0.82f);
+        view.animate().scaleX(1f).scaleY(1f).setDuration(420)
+                .setInterpolator(new OvershootInterpolator(2.6f)).start();
+    }
+
+    private void elasticEntrance(LinearLayout content) {
+        for (int i = 0; i < content.getChildCount(); i++) {
+            View child = content.getChildAt(i);
+            child.setAlpha(0f);
+            child.setTranslationY(dp(26));
+            child.setScaleX(0.97f);
+            child.setScaleY(0.97f);
+            child.animate().alpha(1f).translationY(0).scaleX(1f).scaleY(1f)
+                    .setStartDelay(i * 65L).setDuration(460)
+                    .setInterpolator(new OvershootInterpolator(1.5f)).start();
+        }
+    }
+
+    // DawnUI "Stretch Toggle" + "Ink Switch": the knob elongates while it
+    // travels and the track floods with colour behind it, then settles.
+    private final class StretchToggle extends View {
+        private boolean checked;
+        private float fraction;
+        private ValueAnimator animator;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        StretchToggle() {
+            super(MainActivity.this);
+            setClickable(true);
+            setFocusable(true);
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            setMeasuredDimension(dp(58), dp(34));
+        }
+
+        boolean isCheckedState() {
+            return checked;
+        }
+
+        void setCheckedState(boolean value, boolean animate) {
+            checked = value;
+            float target = value ? 1f : 0f;
+            if (animator != null) {
+                animator.cancel();
+            }
+            if (!animate) {
+                fraction = target;
+                invalidate();
+                return;
+            }
+            animator = ValueAnimator.ofFloat(fraction, target);
+            animator.setDuration(380);
+            animator.setInterpolator(new OvershootInterpolator(1.8f));
+            animator.addUpdateListener(a -> {
+                fraction = (Float) a.getAnimatedValue();
+                invalidate();
+            });
+            animator.start();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            float radius = h / 2f;
+            int off = dark ? 0xFF2A3A5F : 0xFFC9D4EC;
+            paint.setColor(lerpColor(off, blue, clamp01(fraction)));
+            canvas.drawRoundRect(0, 0, w, h, radius, radius, paint);
+            float knob = h - dp(6);
+            float stretch = (float) Math.sin(Math.PI * clamp01(fraction)) * dp(13);
+            float travel = w - knob - dp(6);
+            float left = dp(3) + travel * fraction - stretch * fraction;
+            float right = left + knob + stretch;
+            right = Math.min(right, w - dp(3));
+            left = Math.max(left, dp(3));
+            paint.setColor(Color.WHITE);
+            paint.setShadowLayer(dp(2), 0, dp(1), 0x33000000);
+            canvas.drawRoundRect(left, dp(3), right, h - dp(3),
+                    (h - dp(6)) / 2f, (h - dp(6)) / 2f, paint);
+            paint.clearShadowLayer();
+        }
+
+        private float clamp01(float value) {
+            return Math.max(0f, Math.min(1f, value));
+        }
+
+        private int lerpColor(int from, int to, float t) {
+            int r = (int) (Color.red(from) + (Color.red(to) - Color.red(from)) * t);
+            int g = (int) (Color.green(from) + (Color.green(to) - Color.green(from)) * t);
+            int b = (int) (Color.blue(from) + (Color.blue(to) - Color.blue(from)) * t);
+            return Color.rgb(r, g, b);
+        }
     }
 
     private Button iconButton(String glyph, float size) {
@@ -408,6 +536,7 @@ public final class MainActivity extends Activity {
         button.setBackground(new RippleDrawable(
                 ColorStateList.valueOf(dark ? 0x33FFFFFF : 0x1A000000),
                 null, mask));
+        elasticPress(button);
         return button;
     }
 
@@ -424,6 +553,7 @@ public final class MainActivity extends Activity {
         button.setBackground(new RippleDrawable(
                 ColorStateList.valueOf(dark ? 0x33FFFFFF : 0x1A000000),
                 null, mask));
+        elasticPress(button);
         return button;
     }
 
@@ -445,10 +575,7 @@ public final class MainActivity extends Activity {
     }
 
     private View themeSwitch() {
-        LinearLayout wrapper = vertical();
-        wrapper.setPadding(0, 0, 0, 0);
-
-        LinearLayout segment = horizontal();
+        FrameLayout segment = new FrameLayout(this);
         segment.setPadding(dp(4), dp(4), dp(4), dp(4));
         GradientDrawable segmentBg = rounded(segmentBackground, 14);
         if (dark) {
@@ -457,14 +584,63 @@ public final class MainActivity extends Activity {
         segment.setBackground(segmentBg);
         segment.setContentDescription(getString(R.string.appearance));
 
-        addThemeOption(segment, ThemeMode.SYSTEM, R.string.theme_system, 0);
-        addThemeOption(segment, ThemeMode.LIGHT, R.string.theme_light, 4);
-        addThemeOption(segment, ThemeMode.DARK, R.string.theme_dark, 4);
-        wrapper.addView(segment, new LinearLayout.LayoutParams(MATCH, WRAP));
-        return wrapper;
+        View indicator = new View(this);
+        indicator.setBackground(rounded(blue, 11));
+        segment.addView(indicator, new FrameLayout.LayoutParams(0, dp(40)));
+
+        LinearLayout options = horizontal();
+        segment.addView(options, new FrameLayout.LayoutParams(MATCH, WRAP));
+        ThemeMode[] modes = {ThemeMode.SYSTEM, ThemeMode.LIGHT, ThemeMode.DARK};
+        int[] labels = {R.string.theme_system, R.string.theme_light, R.string.theme_dark};
+        Button[] buttons = new Button[3];
+        for (int i = 0; i < 3; i++) {
+            buttons[i] = themeOption(options, modes[i], labels[i]);
+        }
+        int selected = themeMode == ThemeMode.SYSTEM ? 0
+                : themeMode == ThemeMode.LIGHT ? 1 : 2;
+        segment.post(() -> placeIndicator(segment, indicator, selected, false));
+        for (int i = 0; i < 3; i++) {
+            final int index = i;
+            buttons[i].setOnClickListener(view -> {
+                if (modes[index] == themeMode) {
+                    elasticPop(view);
+                    return;
+                }
+                for (int j = 0; j < 3; j++) {
+                    buttons[j].setTextColor(j == index ? Color.WHITE : muted);
+                }
+                placeIndicator(segment, indicator, index, true);
+                segment.postDelayed(() -> setThemeMode(modes[index]), 300);
+            });
+        }
+        return segment;
     }
 
-    private void addThemeOption(LinearLayout segment, ThemeMode mode, int label, int startMargin) {
+    private void placeIndicator(FrameLayout segment, View indicator,
+                                int index, boolean animate) {
+        int inner = segment.getWidth() - dp(8);
+        if (inner <= 0) {
+            return;
+        }
+        int width = inner / 3;
+        FrameLayout.LayoutParams layout =
+                (FrameLayout.LayoutParams) indicator.getLayoutParams();
+        layout.width = width;
+        layout.topMargin = dp(4);
+        indicator.setLayoutParams(layout);
+        float targetX = dp(4) + width * index;
+        if (!animate) {
+            indicator.setTranslationX(targetX);
+            return;
+        }
+        indicator.animate().cancel();
+        indicator.setScaleX(1.28f);
+        indicator.animate().translationX(targetX).scaleX(1f)
+                .setDuration(380)
+                .setInterpolator(new OvershootInterpolator(1.6f)).start();
+    }
+
+    private Button themeOption(LinearLayout options, ThemeMode mode, int label) {
         boolean selected = themeMode == mode;
         Button option = new Button(this);
         option.setText(label);
@@ -482,14 +658,12 @@ public final class MainActivity extends Activity {
         option.setContentDescription(getString(selected
                 ? R.string.theme_option_selected : R.string.theme_option,
                 getString(label)));
-        int fill = selected ? blue : Color.TRANSPARENT;
         option.setBackground(new RippleDrawable(
                 ColorStateList.valueOf(dark ? 0x33FFFFFF : 0x1F214CC9),
-                rounded(fill, 11), rounded(Color.WHITE, 11)));
-        option.setOnClickListener(view -> setThemeMode(mode));
-        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(0, WRAP, 1);
-        layout.setMarginStart(dp(startMargin));
-        segment.addView(option, layout);
+                null, rounded(Color.WHITE, 11)));
+        elasticPress(option);
+        options.addView(option, new LinearLayout.LayoutParams(0, WRAP, 1));
+        return option;
     }
 
     private View quickOpenCard() {
@@ -499,12 +673,10 @@ public final class MainActivity extends Activity {
         name.setText(R.string.google_services);
         row.addView(name, new LinearLayout.LayoutParams(0, WRAP, 1));
 
-        googleSwitch = new Switch(this);
+        googleSwitch = new StretchToggle();
         googleSwitch.setContentDescription(getString(R.string.google_services));
-        googleSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (updatingGoogleSwitch) {
-                return;
-            }
+        googleSwitch.setOnClickListener(view -> {
+            googleSwitch.setCheckedState(!googleSwitch.isCheckedState(), true);
             openGoogleServices();
             refreshGoogleSwitch();
         });
@@ -527,10 +699,9 @@ public final class MainActivity extends Activity {
         } catch (PackageManager.NameNotFoundException missing) {
             installed = false;
         }
-        updatingGoogleSwitch = true;
-        googleSwitch.setChecked(installed && enabled);
+        googleSwitch.setCheckedState(installed && enabled, true);
         googleSwitch.setEnabled(installed);
-        updatingGoogleSwitch = false;
+        googleSwitch.setAlpha(installed ? 1f : 0.4f);
     }
 
     private View myAppsGridCard() {
@@ -705,6 +876,10 @@ public final class MainActivity extends Activity {
             saveImportedPackages();
             populateImportedGrid();
             populateImportedApps();
+            List<View> cells = grid ? gridCells : listRows;
+            if (target < cells.size()) {
+                elasticPop(cells.get(target));
+            }
         }
     }
 
@@ -1209,6 +1384,12 @@ public final class MainActivity extends Activity {
         if (loading) {
             return;
         }
+        if (homeRefreshButton != null) {
+            homeRefreshButton.animate().cancel();
+            homeRefreshButton.setRotation(0);
+            homeRefreshButton.animate().rotation(360f).setDuration(620)
+                    .setInterpolator(new OvershootInterpolator(1.2f)).start();
+        }
         loading = true;
         lookupFinished = false;
         statusMessage = null;
@@ -1251,7 +1432,9 @@ public final class MainActivity extends Activity {
             address.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
             address.setTextSize(result.ip.length() > 23 ? 21 : 31);
             address.setText(result.ip);
+            elasticPop(address);
         }
+        elasticPop(country);
         if (copy != null) {
             copy.setEnabled(true);
             copy.setAlpha(1);
@@ -1418,6 +1601,7 @@ public final class MainActivity extends Activity {
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(ripple), rounded(color, radius), null));
         button.setCompoundDrawablesRelativeWithIntrinsicBounds(image, 0, 0, 0);
         button.setCompoundDrawablePadding(dp(7));
+        elasticPress(button);
         return button;
     }
 
